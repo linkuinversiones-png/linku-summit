@@ -14,6 +14,20 @@ Formato de cada entrada:
 
 ---
 
+## 2026-12-29 — Correos: quitar personas de un envío y lista permanente "no enviar"
+
+**Quién:** Miguel Salazar (con Claude) · **Tipo:** funcionalidad
+**Qué cambió:** en Admin → Correos, al final del formulario (antes de los botones de envío) hay dos bloques nuevos:
+- **Quitar personas solo de este correo**: buscador por nombre o correo entre los destinatarios; los elegidos no reciben este envío pero sí los siguientes. No se guarda (máx. 500). Se registran en `email_campaigns.audience.excluded_once` como dato informativo.
+- **Lista permanente: no enviar nunca**: buscador sobre toda la audiencia, y además se puede escribir un correo completo que todavía no haya comprado. Cada alta o baja se guarda al instante en la tabla nueva `email_exclusions` (solo admins) y aplica a todas las campañas. "Volver a permitir" lo saca de la lista.
+- El contador de destinatarios descuenta ambas listas al instante y muestra el desglose ("De N en las categorías elegidas: X en la lista no enviar · Y quitados solo de este envío"). El mensaje de confirmación repite cuántas personas quedan fuera.
+- El servidor recalcula todo al crear la campaña: lee la lista permanente de la base de datos (no la del navegador) y aplica además los quitados de este envío. Si la lista permanente no se puede leer, no se envía nada. Las pruebas a personas específicas no aplican la lista (es una elección explícita del admin).
+**Archivos:** `supabase/migrations/0030_correos_exclusiones.sql`, `lib/email/campaigns.ts`, `app/admin/emails/actions.ts`, `app/admin/emails/page.tsx`, `app/admin/emails/EmailsClient.tsx`, `docs/CAMBIOS.md`.
+**Cómo verificar:** en Admin → Correos quitar a alguien "solo de este correo" y ver que el contador baja; agregar a alguien a "no enviar nunca", recargar y ver que sigue; "Volver a permitir" y ver que el contador sube; `npx tsc --noEmit`.
+**Notas / pendientes:** migración 0030 (tabla `email_exclusions` con RLS solo admin), idempotente; se aplica sola al publicar. Sin ella la página avisa y solo funciona la exclusión puntual. No afecta campañas ya creadas (sus destinatarios ya están fijados).
+
+---
+
 ## 2026-12-29 — Deploy: OpenNext exige una bandera para compilar Next 15
 
 **Quién:** Miguel Salazar (con Claude) · **Tipo:** infraestructura

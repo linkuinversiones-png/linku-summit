@@ -56,7 +56,12 @@ export type CampaignInput = {
   customDesign: boolean;
   /** Textos editables de la plantilla (contacto, fecha/sede, mapa, nota legal, evento). */
   template: EmailTemplateSettings;
+  /** Correos quitados SOLO de este envío (no se guardan como exclusión permanente). */
+  excludeEmails: string[];
 };
+
+/** Máximo de personas quitadas de un solo envío. */
+export const MAX_EXCLUDE_ONCE = 500;
 
 export type AudienceEntry = {
   email: string;
@@ -122,11 +127,22 @@ export function validateCampaignInput(
     if (!ok) return { ok: false, message: 'El enlace del botón debe empezar por https://' };
   }
   const tiers = Array.from(new Set((i.tiers ?? []).filter((t) => typeof t === 'string' && t)));
+  const excludeEmails = Array.from(
+    new Set(
+      (Array.isArray(i.excludeEmails) ? i.excludeEmails : [])
+        .filter((e): e is string => typeof e === 'string')
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e && EMAIL_RE.test(e))
+    )
+  );
+  if (excludeEmails.length > MAX_EXCLUDE_ONCE) {
+    return { ok: false, message: `Demasiadas personas quitadas de este envío (máx. ${MAX_EXCLUDE_ONCE}).` };
+  }
   return {
     ok: true,
     value: {
       subject, title, body, ctaLabel, ctaUrl, replyTo, tiers, includeMap,
-      boxTitle, boxIntro, boxLines, closing, customDesign, template
+      boxTitle, boxIntro, boxLines, closing, customDesign, template, excludeEmails
     }
   };
 }
@@ -178,4 +194,60 @@ export async function loadAudience(
 export function filterAudience(entries: AudienceEntry[], tiers: string[]): AudienceEntry[] {
   const set = new Set(tiers);
   return entries.filter((e) => e.tiers.some((t) => set.has(t)));
+}
+
+// ---------------------------------------------------------------------
+// Lista de exclusión (migración 0030): correos que NO reciben envíos masivos.
+// ---------------------------------------------------------------------
+
+export type Exclusion = {
+  /** Siempre en minúsculas. */
+  email: string;
+  name: string;
+  created_at: string | null;
+};
+
+/** Errores típicos cuando la tabla email_exclusions aún no existe (migración 0030). */
+export function isMissingTableError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  return (
+    err.code === '42P01' ||
+    err.code === 'PGRST205' ||
+    /does not exist|schema cache/i.test(err.message ?? '')
+  );
+}
+
+/**
+ * Lee la lista de exclusión con la sesión del admin (RLS). Si la tabla no
+ * existe todavía, devuelve lista vacía y `missingTable: true` para que la
+ * página avise; cualquier otro error se devuelve como fallo.
+ */
+export async function loadExclusions(
+  supabase: SupabaseClient
+): Promise<
+  | { ok: true; entries: Exclusion[]; missingTable: boolean }
+  | { ok: false; error: string }
+> {
+  const { data, error } = await supabase
+    .from('email_exclusions')
+    .select('email, name, created_at')
+    .order('created_at', { ascending: false })
+    .limit(5000);
+  if (error) {
+    if (isMissingTableError(error)) return { ok: true, entries: [], missingTable: true };
+    return { ok: false, error: error.message };
+  }
+  const entries: Exclusion[] = (data ?? []).map((r) => ({
+    email: String(r.email ?? '').toLowerCase(),
+    name: String(r.name ?? ''),
+    created_at: r.created_at ?? null
+  }));
+  return { ok: true, entries, missingTable: false };
+}
+
+/** Quita de la audiencia los correos excluidos (comparación en minúsculas). */
+export function applyExclusions(entries: AudienceEntry[], excluded: Iterable<string>): AudienceEntry[] {
+  const set = new Set(Array.from(excluded, (e) => e.toLowerCase()));
+  if (set.size === 0) return entries;
+  return entries.filter((e) => !set.has(e.email.toLowerCase()));
 }

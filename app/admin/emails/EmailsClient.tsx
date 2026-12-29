@@ -2,16 +2,22 @@
 
 import { useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Loader2, Send, FlaskConical, AlertTriangle, CheckCircle2, X, Users, Save } from 'lucide-react';
+import { Loader2, Send, FlaskConical, AlertTriangle, CheckCircle2, X, Users, Save, UserMinus, Ban } from 'lucide-react';
 import { campaignEmail } from '@/lib/email/templates';
 import {
+  EMAIL_RE,
+  MAX_EXCLUDE_ONCE,
+  applyExclusions,
   filterAudience,
   validateCampaignInput,
-  type AudienceEntry
+  type AudienceEntry,
+  type Exclusion
 } from '@/lib/email/campaigns';
 import { EMAIL_TEMPLATE_MAX, type EmailTemplateSettings } from '@/lib/email/template-settings';
 import {
+  addEmailExclusion,
   createCampaign,
+  removeEmailExclusion,
   saveEmailTemplateDefaults,
   sendTestEmail,
   sendTestToRecipients,
@@ -31,7 +37,9 @@ export default function EmailsClient({
   audience,
   tiers,
   templateDefaults,
-  templateSaved
+  templateSaved,
+  exclusions,
+  exclusionsAvailable
 }: {
   audience: AudienceEntry[];
   tiers: TierOption[];
@@ -39,6 +47,10 @@ export default function EmailsClient({
   templateDefaults: EmailTemplateSettings;
   /** false = todavía no hay nada guardado en la base de datos. */
   templateSaved: boolean;
+  /** Lista permanente "no enviar" (migración 0030). */
+  exclusions: Exclusion[];
+  /** false = la tabla aún no existe: solo se puede quitar gente de un envío puntual. */
+  exclusionsAvailable: boolean;
 }) {
   const router = useRouter();
   const [subject, setSubject] = useState('');
@@ -60,10 +72,13 @@ export default function EmailsClient({
   const setTplField = <K extends keyof EmailTemplateSettings>(k: K, v: EmailTemplateSettings[K]) =>
     setTpl((prev) => ({ ...prev, [k]: v }));
 
-  const [busy, setBusy] = useState<'test' | 'send' | 'tpl' | null>(null);
+  const [busy, setBusy] = useState<'test' | 'send' | 'tpl' | 'excl' | null>(null);
   // Prueba a personas específicas (selección sobre TODA la audiencia).
   const [query, setQuery] = useState('');
   const [testPeople, setTestPeople] = useState<AudienceEntry[]>([]);
+  // Exclusiones: (1) solo de este envío (no se guarda) y (2) lista permanente "no enviar".
+  const [excludedOnce, setExcludedOnce] = useState<AudienceEntry[]>([]);
+  const [permanent, setPermanent] = useState<Exclusion[]>(exclusions);
   const [confirmingTest, setConfirmingTest] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -71,11 +86,18 @@ export default function EmailsClient({
   const stopRef = useRef(false);
 
   const tierName = useMemo(() => new Map(tiers.map((t) => [t.slug, t.name])), [tiers]);
+  // Destinatarios = categorías elegidas − lista permanente − quitados de este envío.
+  const byTier = useMemo(() => filterAudience(audience, Array.from(selected)), [audience, selected]);
+  const permanentEmails = useMemo(() => new Set(permanent.map((p) => p.email)), [permanent]);
+  const afterPermanent = useMemo(() => applyExclusions(byTier, permanentEmails), [byTier, permanentEmails]);
   const recipients = useMemo(
-    () => filterAudience(audience, Array.from(selected)),
-    [audience, selected]
+    () => applyExclusions(afterPermanent, excludedOnce.map((p) => p.email)),
+    [afterPermanent, excludedOnce]
   );
+  const excludedPermanentCount = byTier.length - afterPermanent.length;
+  const excludedOnceCount = afterPermanent.length - recipients.length;
   const input = {
+    excludeEmails: excludedOnce.map((p) => p.email),
     subject,
     title,
     body,
@@ -115,6 +137,54 @@ export default function EmailsClient({
       }),
     [subject, title, body, ctaLabel, ctaUrl, includeMap, boxTitle, boxIntro, boxLines, closing, customDesign, tpl]
   );
+
+  function addExcludedOnce(a: AudienceEntry) {
+    setExcludedOnce((prev) =>
+      prev.length >= MAX_EXCLUDE_ONCE || prev.some((p) => p.email === a.email) ? prev : [...prev, a]
+    );
+    setConfirming(false);
+  }
+
+  async function onAddPermanent(email: string, name: string) {
+    setFeedback(null);
+    setBusy('excl');
+    try {
+      const r = await addEmailExclusion(email, name);
+      if (r.ok) {
+        const e = email.trim().toLowerCase();
+        setPermanent((prev) =>
+          prev.some((p) => p.email === e)
+            ? prev
+            : [{ email: e, name, created_at: new Date().toISOString() }, ...prev]
+        );
+        // Si ya estaba quitado solo de este envío, deja de hacer falta ahí.
+        setExcludedOnce((prev) => prev.filter((p) => p.email !== e));
+        setConfirming(false);
+      }
+      setFeedback({ ok: r.ok, text: r.message });
+    } catch {
+      setFeedback({ ok: false, text: 'No se pudo guardar la exclusión. Inténtalo de nuevo.' });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function onRemovePermanent(email: string) {
+    setFeedback(null);
+    setBusy('excl');
+    try {
+      const r = await removeEmailExclusion(email);
+      if (r.ok) {
+        setPermanent((prev) => prev.filter((p) => p.email !== email));
+        setConfirming(false);
+      }
+      setFeedback({ ok: r.ok, text: r.message });
+    } catch {
+      setFeedback({ ok: false, text: 'No se pudo quitar la exclusión. Inténtalo de nuevo.' });
+    } finally {
+      setBusy(null);
+    }
+  }
 
   async function onSaveTemplateDefaults() {
     setFeedback(null);
@@ -516,6 +586,17 @@ export default function EmailsClient({
           <p className="text-sm font-semibold text-linku-text">
             {recipients.length} destinatario{recipients.length === 1 ? '' : 's'}
           </p>
+          {(excludedPermanentCount > 0 || excludedOnceCount > 0) && (
+            <p className="mt-1 text-xs text-linku-text-dim">
+              De {byTier.length} en las categorías elegidas:{' '}
+              {excludedPermanentCount > 0 && (
+                <>{excludedPermanentCount} en la lista &quot;no enviar&quot;</>
+              )}
+              {excludedPermanentCount > 0 && excludedOnceCount > 0 && ' · '}
+              {excludedOnceCount > 0 && <>{excludedOnceCount} quitad{excludedOnceCount === 1 ? 'o' : 'os'} solo de este envío</>}
+              .
+            </p>
+          )}
           <details className="mt-2">
             <summary className="cursor-pointer text-xs text-linku-text-muted">
               Ver lista (nombre · correo · categorías)
@@ -629,6 +710,90 @@ export default function EmailsClient({
           )}
         </div>
 
+        <div className="space-y-3 rounded-xl border border-linku-border bg-linku-bg-3/50 p-4">
+          <div>
+            <p className={LABEL}>Quitar personas solo de este correo</p>
+            <p className="mt-1 text-xs text-linku-text-dim">
+              No reciben este envío, pero sí los siguientes. No se guarda. El contador de
+              destinatarios se actualiza al instante.
+            </p>
+          </div>
+          <PersonSearch
+            pool={afterPermanent}
+            exclude={new Set(excludedOnce.map((p) => p.email))}
+            placeholder="Buscar por nombre o correo entre los destinatarios…"
+            disabled={sending || excludedOnce.length >= MAX_EXCLUDE_ONCE}
+            tierName={tierName}
+            onPick={(a) => addExcludedOnce(a)}
+            pickLabel="Quitar de este envío"
+          />
+          {excludedOnce.length > 0 && (
+            <ul className="space-y-1">
+              {excludedOnce.map((p) => (
+                <li key={p.email}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-linku-bg px-3 py-1.5 text-xs text-linku-text-muted">
+                  <span><UserMinus size={12} className="mr-1 inline" /><span className="text-linku-text">{p.name || '(sin nombre)'}</span> · {p.email}</span>
+                  <button type="button" aria-label={`Volver a incluir a ${p.email}`} disabled={busy !== null}
+                    onClick={() => { setExcludedOnce((prev) => prev.filter((x) => x.email !== p.email)); setConfirming(false); }}>
+                    <X size={14} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="space-y-3 rounded-xl border border-linku-border bg-linku-bg-3/50 p-4">
+          <div>
+            <p className={LABEL}>Lista permanente: no enviar nunca</p>
+            <p className="mt-1 text-xs text-linku-text-dim">
+              Quien esté aquí no recibe ningún envío masivo, hoy ni después, aunque tenga entrada
+              pagada. Se guarda en la base de datos y aplica a todas las campañas. Las pruebas a
+              personas específicas sí se les pueden enviar (es una elección explícita tuya).
+            </p>
+          </div>
+          {!exclusionsAvailable ? (
+            <p className="text-xs text-amber-200">
+              Disponible cuando se aplique la migración 0030 (se aplica sola al publicar).
+            </p>
+          ) : (
+            <>
+              <PersonSearch
+                pool={audience}
+                exclude={permanentEmails}
+                placeholder="Buscar por nombre o correo, o escribir un correo completo…"
+                disabled={busy !== null}
+                tierName={tierName}
+                onPick={(a) => onAddPermanent(a.email, a.name)}
+                pickLabel="No enviar nunca"
+                allowFreeEmail
+              />
+              {permanent.length > 0 ? (
+                <details open={permanent.length <= 8}>
+                  <summary className="cursor-pointer text-xs text-linku-text-muted">
+                    {permanent.length} correo{permanent.length === 1 ? '' : 's'} en la lista
+                  </summary>
+                  <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto">
+                    {permanent.map((p) => (
+                      <li key={p.email}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-linku-bg px-3 py-1.5 text-xs text-linku-text-muted">
+                        <span><Ban size={12} className="mr-1 inline text-linku-coral" /><span className="text-linku-text">{p.name || '(sin nombre)'}</span> · {p.email}</span>
+                        <button type="button" aria-label={`Quitar a ${p.email} de la lista no enviar`}
+                          disabled={busy !== null} onClick={() => onRemovePermanent(p.email)}
+                          className="text-[11px] underline">
+                          Volver a permitir
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : (
+                <p className="text-xs text-linku-text-dim">La lista está vacía.</p>
+              )}
+            </>
+          )}
+        </div>
+
         {confirming ? (
           <div className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4">
             <p className="text-sm font-semibold text-amber-100">
@@ -637,6 +802,9 @@ export default function EmailsClient({
             </p>
             <p className="text-xs text-amber-200/80">
               Asunto: {subject}. El envío no se puede deshacer.
+              {(excludedPermanentCount > 0 || excludedOnceCount > 0) && (
+                <> Quedan fuera {excludedPermanentCount + excludedOnceCount} persona{excludedPermanentCount + excludedOnceCount === 1 ? '' : 's'} (lista &quot;no enviar&quot; y quitadas de este envío).</>
+              )}
             </p>
             <div className="flex gap-2">
               <button type="button" onClick={onConfirmSend}
@@ -675,6 +843,93 @@ export default function EmailsClient({
         <iframe title="Vista previa del correo" srcDoc={preview.html} sandbox=""
           className="mt-4 h-[640px] w-full rounded-xl border border-linku-border bg-[#050814]" />
       </div>
+    </div>
+  );
+}
+
+/**
+ * Buscador de personas (nombre o correo) sobre una lista dada. Con
+ * `allowFreeEmail`, un correo completo que no esté en la lista también se
+ * puede elegir (para excluir a alguien que aún no ha comprado).
+ */
+function PersonSearch({
+  pool,
+  exclude,
+  placeholder,
+  disabled,
+  tierName,
+  onPick,
+  pickLabel,
+  allowFreeEmail = false
+}: {
+  pool: AudienceEntry[];
+  /** Correos que ya están elegidos (no se vuelven a ofrecer). */
+  exclude: Set<string>;
+  placeholder: string;
+  disabled: boolean;
+  tierName: Map<string, string>;
+  onPick: (a: AudienceEntry) => void;
+  pickLabel: string;
+  allowFreeEmail?: boolean;
+}) {
+  const [q, setQ] = useState('');
+  const query = q.trim().toLowerCase();
+  const matches = useMemo(() => {
+    if (query.length < 2) return [];
+    return pool
+      .filter(
+        (a) =>
+          !exclude.has(a.email) &&
+          (a.email.includes(query) || a.name.toLowerCase().includes(query))
+      )
+      .slice(0, 8);
+  }, [pool, exclude, query]);
+  const freeEmail =
+    allowFreeEmail &&
+    EMAIL_RE.test(query) &&
+    !exclude.has(query) &&
+    !matches.some((m) => m.email === query);
+
+  function pick(a: AudienceEntry) {
+    onPick(a);
+    setQ('');
+  }
+
+  return (
+    <div className="space-y-2">
+      <input className={INPUT} value={q} placeholder={placeholder} disabled={disabled}
+        onChange={(e) => setQ(e.target.value)} />
+      {(matches.length > 0 || freeEmail) && (
+        <ul className="max-h-48 overflow-y-auto rounded-lg border border-linku-border-2 text-xs">
+          {matches.map((a) => (
+            <li key={a.email}>
+              <button type="button" disabled={disabled} onClick={() => pick(a)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-linku-text-muted hover:bg-white/5 disabled:opacity-50">
+                <span>
+                  <span className="text-linku-text">{a.name || '(sin nombre)'}</span> · {a.email}
+                  {a.tiers.length > 0 && <> · {a.tiers.map((s) => tierName.get(s) ?? s).join(', ')}</>}
+                </span>
+                <span className="shrink-0 text-[11px] text-linku-coral">{pickLabel}</span>
+              </button>
+            </li>
+          ))}
+          {freeEmail && (
+            <li>
+              <button type="button" disabled={disabled}
+                onClick={() => pick({ email: query, name: '', tiers: [] })}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-linku-text-muted hover:bg-white/5 disabled:opacity-50">
+                <span>{query} <span className="text-linku-text-dim">(no está entre los asistentes)</span></span>
+                <span className="shrink-0 text-[11px] text-linku-coral">{pickLabel}</span>
+              </button>
+            </li>
+          )}
+        </ul>
+      )}
+      {query.length >= 2 && matches.length === 0 && !freeEmail && (
+        <p className="text-xs text-linku-text-dim">
+          Sin coincidencias{allowFreeEmail ? '. Escribe el correo completo para agregarlo igual.' : '.'}
+        </p>
+      )}
     </div>
   );
 }
