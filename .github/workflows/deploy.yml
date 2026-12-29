@@ -93,7 +93,11 @@ jobs:
           case "$NEXT_PUBLIC_SITE_URL" in
             *localhost*) echo "::error::NEXT_PUBLIC_SITE_URL apunta a localhost; debe ser $SITE_URL"; exit 1 ;;
           esac
-          npx opennextjs-cloudflare build
+          # Desde 2026-10-21 Next 15 cumplió los 2 años de soporte oficial y
+          # OpenNext se niega a compilarlo sin esta bandera (run #25 falló por
+          # eso). Es un aviso, no un error de compilación: el sitio compila
+          # igual que antes. Quitar la bandera al migrar a Next 16.
+          npx opennextjs-cloudflare build --dangerouslyUseUnsupportedNextVersion
 
       - name: Publicar en Cloudflare
         env:
