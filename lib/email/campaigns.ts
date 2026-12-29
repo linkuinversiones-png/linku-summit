@@ -1,4 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  EMAIL_TEMPLATE_DEFAULTS,
+  validateTemplateSettings,
+  type EmailTemplateSettings
+} from '@/lib/email/template-settings';
 
 /**
  * Utilidades de correos masivos: validación del formulario, primer nombre
@@ -6,9 +11,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
  * componentes cliente (loadAudience solo se usa en el servidor).
  */
 
-export const DEFAULT_REPLY_TO = 'miguel.salazar@linku-ventures.co';
-/** Cierre por defecto (mismo texto que usa la plantilla). */
-export const DEFAULT_CLOSING_TEXT = 'Nos vemos en Medellín.';
+/** "Responder a" de fábrica (el editable vive en los textos de la plantilla). */
+export const DEFAULT_REPLY_TO = EMAIL_TEMPLATE_DEFAULTS.reply_to_default;
+/** Cierre por defecto de fábrica (el editable vive en los textos de la plantilla). */
+export const DEFAULT_CLOSING_TEXT = EMAIL_TEMPLATE_DEFAULTS.closing_default;
 export const BATCH_SIZE = 100;
 /** Un destinatario en 'sending' más de este tiempo se considera cortado. */
 export const STALE_MINUTES = 10;
@@ -34,6 +40,7 @@ export type CampaignInput = {
   body: string;
   ctaLabel: string;
   ctaUrl: string;
+  /** Correo "Responder a"; vacío = sin reply-to (responden al remitente). */
   replyTo: string;
   /** Slugs de las categorías elegidas. */
   tiers: string[];
@@ -47,6 +54,8 @@ export type CampaignInput = {
   closing: string;
   /** "Diseño propio": correo sin plantilla LinkU (solo el cuerpo + nota legal). */
   customDesign: boolean;
+  /** Textos editables de la plantilla (contacto, fecha/sede, mapa, nota legal, evento). */
+  template: EmailTemplateSettings;
 };
 
 export type AudienceEntry = {
@@ -82,6 +91,9 @@ export function validateCampaignInput(
   const boxLines = (i.boxLines ?? '').trim();
   const closing = (i.closing ?? '').replace(/[\r\n]+/g, ' ').trim();
   const customDesign = Boolean(i.customDesign);
+  const tpl = validateTemplateSettings(i.template ?? {});
+  if (!tpl.ok) return tpl;
+  const template = tpl.value;
 
   if (!subject) return { ok: false, message: 'Escribe el asunto.' };
   if (subject.length > 150) return { ok: false, message: 'El asunto es muy largo (máx. 150).' };
@@ -92,7 +104,10 @@ export function validateCampaignInput(
   if (closing.length > 150) return { ok: false, message: 'La frase de cierre es muy larga (máx. 150).' };
   if (!body) return { ok: false, message: 'Escribe el mensaje.' };
   if (body.length > 20000) return { ok: false, message: 'El mensaje es muy largo.' };
-  if (!EMAIL_RE.test(replyTo)) return { ok: false, message: 'El correo "Responder a" no es válido.' };
+  // Vacío = sin reply-to: las respuestas llegan al remitente.
+  if (replyTo && !EMAIL_RE.test(replyTo)) {
+    return { ok: false, message: 'El correo "Responder a" no es válido (déjalo vacío para que respondan al remitente).' };
+  }
   if (ctaLabel || ctaUrl) {
     if (!ctaLabel || !ctaUrl) {
       return { ok: false, message: 'El botón necesita texto y enlace (o deja ambos vacíos).' };
@@ -109,7 +124,10 @@ export function validateCampaignInput(
   const tiers = Array.from(new Set((i.tiers ?? []).filter((t) => typeof t === 'string' && t)));
   return {
     ok: true,
-    value: { subject, title, body, ctaLabel, ctaUrl, replyTo, tiers, includeMap, boxTitle, boxIntro, boxLines, closing, customDesign }
+    value: {
+      subject, title, body, ctaLabel, ctaUrl, replyTo, tiers, includeMap,
+      boxTitle, boxIntro, boxLines, closing, customDesign, template
+    }
   };
 }
 

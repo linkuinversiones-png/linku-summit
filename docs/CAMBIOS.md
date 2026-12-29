@@ -14,6 +14,21 @@ Formato de cada entrada:
 
 ---
 
+## 2026-12-29 — Correos: contacto del pie y textos fijos editables desde el admin
+
+**Quién:** Miguel Salazar (con Claude) · **Tipo:** funcionalidad
+**Qué cambió:** en Admin → Correos ya no hay datos fijos en el código para el pie del correo.
+- Sección nueva **Contacto** (debajo de "Incluir Cómo llegar"): casilla "Mostrar bloque de contacto", frase (por defecto "¿Tienes alguna duda? Escríbele a"), nombre, correo y celular/WhatsApp. Un campo vacío se omite del correo (no queda una línea en blanco); si se desmarca la casilla, el bloque no sale. Todo se escapa (no se interpreta HTML). El correo lleva enlace `mailto:` y el celular enlace `tel:` con solo los dígitos (antes era un enlace de WhatsApp wa.me fijo).
+- Dentro de la misma sección, desplegable **Textos fijos del correo**: fecha y sede de la franja oscura del pie, nombre del evento (texto alternativo de los banners y encabezado del texto plano), lugar y enlaces de Google Maps y Waze de "Cómo llegar" (la imagen del mapa sigue fija), y la primera línea de la nota legal (la del NIT no cambia). Cada parte vacía se omite.
+- Botón **Guardar como valores por defecto**: guarda el contacto, los textos fijos, la frase de cierre y el "Responder a" actuales en `site_settings` (clave `private_email_template`, solo admins). Al abrir Correos, el formulario arranca con esos valores; no se guardan solos al enviar.
+- **Responder a** ya no está fijo en el código: arranca con el valor guardado y puede quedar vacío. Vacío = el correo sale sin reply-to y las respuestas llegan al remitente (`noreply@linkusummit.com`, buzón sin lectura). El remitente sigue fijo en `FROM_DEFAULT` (`lib/email/send.ts`): "LinkU Capital Summit <noreply@linkusummit.com>", dominio verificado en Resend.
+- La vista previa usa los mismos textos que viajan al servidor. Cada campaña guarda su copia en `email_campaigns.template`, así el envío masivo, "Continuar envío", las pruebas y el reenvío individual usan exactamente lo que se vio. Campañas viejas (`template` null) siguen saliendo con los textos de antes.
+**Archivos:** `lib/email/template-settings.ts` (nuevo), `lib/email/templates.ts`, `lib/email/campaigns.ts`, `lib/email/send.ts`, `lib/settings.ts`, `app/admin/emails/actions.ts`, `app/admin/emails/page.tsx`, `app/admin/emails/EmailsClient.tsx`, `supabase/migrations/0029_correos_contacto.sql`, `docs/CAMBIOS.md`.
+**Cómo verificar:** en Admin → Correos cambiar nombre, correo y celular del contacto y ver que la vista previa cambia al instante; vaciar un campo y comprobar que la línea desaparece; desmarcar la casilla y comprobar que el bloque no sale; pulsar "Guardar como valores por defecto", recargar y ver que se conservan; `npx tsc --noEmit`. Verificación hecha renderizando la plantilla: con los textos de antes el HTML es idéntico al anterior salvo el enlace `tel:` y el alt del mapa.
+**Notas / pendientes:** migración 0029 (columna `template jsonb` en `email_campaigns` + semilla en `site_settings`), idempotente; se aplica sola al publicar. Sin la migración, la página avisa y crear campañas devuelve un error claro sin enviar nada. La imagen del mapa (`public/email/mapa-country.png`) es del Country Club: si cambia la sede hay que reemplazarla.
+
+---
+
 ## 2026-10-07 — Correos: imágenes en el mensaje y modo "Diseño propio"
 
 **Quién:** Miguel Salazar (con Claude) · **Tipo:** funcionalidad

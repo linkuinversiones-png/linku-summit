@@ -1,6 +1,7 @@
 import { Mail, AlertTriangle } from 'lucide-react';
 import { createClient } from '@/lib/supabase/server';
 import { loadAudience } from '@/lib/email/campaigns';
+import { getEmailTemplateSettingsAsAdmin } from '@/lib/settings';
 import EmailsClient, { type TierOption } from './EmailsClient';
 import CampaignHistory, { type CampaignRow } from './CampaignHistory';
 
@@ -71,6 +72,13 @@ export default async function AdminEmailsPage() {
     .limit(1);
   const missing0025 = Boolean(colErr);
 
+  // Aviso si falta la migración 0029 (textos editables de la plantilla).
+  const { error: tplColErr } = await supabase.from('email_campaigns').select('template').limit(1);
+  const missing0029 = Boolean(tplColErr);
+
+  // Textos de la plantilla guardados como valores por defecto (o los fijos de antes).
+  const templateSettings = await getEmailTemplateSettingsAsAdmin();
+
   const aud = await loadAudience(supabase);
   const entries = aud.ok ? aud.entries : [];
 
@@ -103,6 +111,17 @@ export default async function AdminEmailsPage() {
           </span>
         </p>
       )}
+      {missing0029 && (
+        <p className="mt-6 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+          <span>
+            Los textos editables de la plantilla (contacto, fecha y sede, mapa, nota legal) todavía
+            no están activados en la base de datos: falta aplicar la migración
+            0029_correos_contacto.sql (se aplica sola al publicar). Hasta entonces no se pueden
+            crear campañas nuevas ni guardar los textos.
+          </span>
+        </p>
+      )}
       {!aud.ok && (
         <p className="mt-6 flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
@@ -110,7 +129,12 @@ export default async function AdminEmailsPage() {
         </p>
       )}
       <div className="mt-8">
-        <EmailsClient audience={entries} tiers={Array.from(options.values())} />
+        <EmailsClient
+          audience={entries}
+          tiers={Array.from(options.values())}
+          templateDefaults={templateSettings.value}
+          templateSaved={templateSettings.saved}
+        />
       </div>
       <CampaignHistory campaigns={(campaigns ?? []) as CampaignRow[]} />
     </div>

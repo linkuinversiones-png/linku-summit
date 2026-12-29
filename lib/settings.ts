@@ -1,5 +1,39 @@
 import { createClient } from '@/lib/supabase/server';
 import type { Locale } from '@/lib/i18n/config';
+import {
+  EMAIL_TEMPLATE_DEFAULTS,
+  EMAIL_TEMPLATE_SETTINGS_KEY,
+  normalizeTemplateSettings,
+  type EmailTemplateSettings
+} from '@/lib/email/template-settings';
+
+/**
+ * Textos editables de la plantilla de correos masivos (fila privada, solo
+ * admins). Si no hay fila o falla la lectura, devuelve los valores fijos de
+ * antes para que Admin → Correos siga funcionando.
+ */
+export async function getEmailTemplateSettingsAsAdmin(): Promise<{
+  value: EmailTemplateSettings;
+  updated_at: string | null;
+  saved: boolean;
+}> {
+  try {
+    const supabase = await createClient();
+    const { data } = await supabase
+      .from('site_settings')
+      .select('value, updated_at')
+      .eq('key', EMAIL_TEMPLATE_SETTINGS_KEY)
+      .maybeSingle();
+    if (!data) return { value: { ...EMAIL_TEMPLATE_DEFAULTS }, updated_at: null, saved: false };
+    return {
+      value: normalizeTemplateSettings(data.value),
+      updated_at: data.updated_at ?? null,
+      saved: true
+    };
+  } catch {
+    return { value: { ...EMAIL_TEMPLATE_DEFAULTS }, updated_at: null, saved: false };
+  }
+}
 
 /**
  * Ajustes del sitio (tabla site_settings, clave → JSON). Lectura pública

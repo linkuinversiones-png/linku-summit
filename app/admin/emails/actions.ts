@@ -11,9 +11,13 @@ import {
   firstNameOf,
   loadAudience,
   validateCampaignInput,
-  DEFAULT_CLOSING_TEXT,
   type CampaignInput
 } from '@/lib/email/campaigns';
+import {
+  EMAIL_TEMPLATE_SETTINGS_KEY,
+  validateTemplateSettings,
+  type EmailTemplateSettings
+} from '@/lib/email/template-settings';
 
 /**
  * Acciones de correos masivos.
@@ -80,7 +84,9 @@ function renderTestItem(
     boxIntro: value.boxIntro,
     boxLines: value.boxLines,
     closing: value.closing,
-    customDesign: value.customDesign
+    customDesign: value.customDesign,
+    // Mismos textos (contacto, fecha/sede, etc.) que la vista previa.
+    template: value.template
   });
   return {
     to: email,
@@ -110,6 +116,29 @@ export async function sendTestEmail(input: CampaignInput): Promise<SimpleResult>
   return {
     ok: true,
     message: `Prueba enviada a ${admin.email}. id de Resend: ${r0.id || '(sin id: ' + (r0.note ?? '') + ')'}`
+  };
+}
+
+/**
+ * Guarda los textos de la plantilla (contacto, fecha/sede, mapa, nota legal,
+ * evento, cierre) como valores por defecto para los próximos correos.
+ * Fila privada de site_settings (solo admins). No afecta campañas ya creadas.
+ */
+export async function saveEmailTemplateDefaults(input: unknown): Promise<SimpleResult> {
+  const admin = await assertAdmin();
+  const v = validateTemplateSettings(input);
+  if (!v.ok) return v;
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from('site_settings')
+    .upsert(
+      { key: EMAIL_TEMPLATE_SETTINGS_KEY, value: v.value, updated_by_email: admin.email },
+      { onConflict: 'key' }
+    );
+  if (error) return { ok: false, message: `No se pudieron guardar los textos: ${error.message}` };
+  return {
+    ok: true,
+    message: 'Textos guardados. Los próximos correos arrancarán con estos valores.'
   };
 }
 
@@ -204,9 +233,9 @@ export async function createCampaign(input: CampaignInput): Promise<CreateResult
   const usesNewFields = Boolean(
     v.value.includeMap || v.value.boxTitle || v.value.boxIntro || v.value.boxLines
   );
-  // Cierre (migración 0027): solo se guarda si es distinto al por defecto
-  // (null = "Nos vemos en Medellín."); vacío = sin cierre.
-  const usesClosing = v.value.closing !== DEFAULT_CLOSING_TEXT;
+  // Cierre (migración 0027): solo se guarda si es distinto al cierre por
+  // defecto de la plantilla (null = ese cierre); vacío = sin cierre.
+  const usesClosing = v.value.closing !== v.value.template.closing_default;
   // Diseño propio (migración 0028): solo se guarda si se marca la casilla.
   const usesCustomDesign = v.value.customDesign;
 
@@ -237,6 +266,9 @@ export async function createCampaign(input: CampaignInput): Promise<CreateResult
         : {}),
       ...(usesClosing ? { closing: v.value.closing } : {}),
       ...(usesCustomDesign ? { custom_design: true } : {}),
+      // Copia de los textos de la plantilla (migración 0029): el envío, el
+      // reenvío y "Continuar" usan exactamente lo que se vio en la vista previa.
+      template: v.value.template,
       audience: { tiers: v.value.tiers },
       status: 'draft',
       total_recipients: 0,
@@ -246,6 +278,13 @@ export async function createCampaign(input: CampaignInput): Promise<CreateResult
     .select('id')
     .single();
   if (cErr || !campaign) {
+    if (/'template' column|column "template"|\btemplate\b.*schema cache/i.test(cErr?.message ?? '')) {
+      return {
+        ok: false,
+        message:
+          'Los textos editables de la plantilla (contacto, fecha, sede) todavía no están activados en la base de datos: falta aplicar la migración 0029_correos_contacto.sql (se aplica sola al publicar). No se envió nada.'
+      };
+    }
     if (usesCustomDesign && /custom_design/i.test(cErr?.message ?? '')) {
       return {
         ok: false,
@@ -389,7 +428,10 @@ type CampaignRecord = {
   closing?: string | null;
   /** true = "Diseño propio" (sin plantilla LinkU); ausente/null = plantilla normal. */
   custom_design?: boolean | null;
-  reply_to: string;
+  /** Textos de la plantilla guardados al crear la campaña; null = campaña vieja (valores fijos de antes). */
+  template?: unknown;
+  /** Vacío/null = sin reply-to (responden al remitente). */
+  reply_to: string | null;
 };
 
 /**
@@ -415,14 +457,18 @@ function renderCampaignItem(
     boxLines: campaign.box_lines,
     // null (campañas viejas) = cierre por defecto en la plantilla.
     closing: campaign.closing ?? null,
-    customDesign: Boolean(campaign.custom_design)
+    customDesign: Boolean(campaign.custom_design),
+    // Textos guardados con la campaña (null = los fijos de antes).
+    template: campaign.template && typeof campaign.template === 'object'
+      ? (campaign.template as Partial<EmailTemplateSettings>)
+      : null
   });
   return {
     to: r.email,
     subject: mail.subject,
     html: mail.html,
     text: mail.text,
-    replyTo: campaign.reply_to
+    replyTo: campaign.reply_to ?? ''
   };
 }
 

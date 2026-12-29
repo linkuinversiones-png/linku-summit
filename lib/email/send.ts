@@ -63,6 +63,7 @@ export type BatchEmailItem = {
   subject: string;
   html: string;
   text: string;
+  /** Vacío = sin reply-to: las respuestas llegan al remitente (from). */
   replyTo: string;
 };
 
@@ -104,7 +105,7 @@ export async function sendEmailBatch(
           subject: i.subject,
           html: i.html,
           text: i.text,
-          reply_to: i.replyTo
+          ...(i.replyTo ? { reply_to: i.replyTo } : {})
         }))
       )
     });
