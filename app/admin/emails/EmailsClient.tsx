@@ -2,16 +2,21 @@
 
 import { useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Loader2, Send, FlaskConical, AlertTriangle, CheckCircle2, X, Users } from 'lucide-react';
+import { Loader2, Send, FlaskConical, AlertTriangle, CheckCircle2, X, Users, Save } from 'lucide-react';
 import { campaignEmail } from '@/lib/email/templates';
 import {
-  DEFAULT_CLOSING_TEXT,
-  DEFAULT_REPLY_TO,
   filterAudience,
   validateCampaignInput,
   type AudienceEntry
 } from '@/lib/email/campaigns';
-import { createCampaign, sendTestEmail, sendTestToRecipients, type Progress } from './actions';
+import { EMAIL_TEMPLATE_MAX, type EmailTemplateSettings } from '@/lib/email/template-settings';
+import {
+  createCampaign,
+  saveEmailTemplateDefaults,
+  sendTestEmail,
+  sendTestToRecipients,
+  type Progress
+} from './actions';
 import { runCampaign } from './runner';
 
 export type TierOption = { slug: string; name: string; internal: boolean };
@@ -24,10 +29,16 @@ const MAX_TEST_PEOPLE = 5;
 
 export default function EmailsClient({
   audience,
-  tiers
+  tiers,
+  templateDefaults,
+  templateSaved
 }: {
   audience: AudienceEntry[];
   tiers: TierOption[];
+  /** Textos de la plantilla guardados como valores por defecto (o los fijos de antes). */
+  templateDefaults: EmailTemplateSettings;
+  /** false = todavía no hay nada guardado en la base de datos. */
+  templateSaved: boolean;
 }) {
   const router = useRouter();
   const [subject, setSubject] = useState('');
@@ -39,12 +50,17 @@ export default function EmailsClient({
   const [boxTitle, setBoxTitle] = useState('');
   const [boxIntro, setBoxIntro] = useState('');
   const [boxLines, setBoxLines] = useState('');
-  const [closing, setClosing] = useState(DEFAULT_CLOSING_TEXT);
+  const [closing, setClosing] = useState(templateDefaults.closing_default);
   const [customDesign, setCustomDesign] = useState(false);
-  const [replyTo, setReplyTo] = useState(DEFAULT_REPLY_TO);
+  const [replyTo, setReplyTo] = useState(templateDefaults.reply_to_default);
   const [selected, setSelected] = useState<Set<string>>(() => new Set(tiers.map((t) => t.slug)));
+  // Textos editables de la plantilla (contacto, fecha/sede, mapa, nota legal, evento).
+  const [tpl, setTpl] = useState<EmailTemplateSettings>(templateDefaults);
+  const [tplSaved, setTplSaved] = useState(templateSaved);
+  const setTplField = <K extends keyof EmailTemplateSettings>(k: K, v: EmailTemplateSettings[K]) =>
+    setTpl((prev) => ({ ...prev, [k]: v }));
 
-  const [busy, setBusy] = useState<'test' | 'send' | null>(null);
+  const [busy, setBusy] = useState<'test' | 'send' | 'tpl' | null>(null);
   // Prueba a personas específicas (selección sobre TODA la audiencia).
   const [query, setQuery] = useState('');
   const [testPeople, setTestPeople] = useState<AudienceEntry[]>([]);
@@ -72,10 +88,12 @@ export default function EmailsClient({
     boxIntro,
     boxLines,
     closing,
-    customDesign
+    customDesign,
+    template: tpl
   };
 
   // Vista previa con un nombre de ejemplo (se renderiza en iframe aislado).
+  // Usa los mismos textos de plantilla (tpl) que luego viajan en `input`.
   const preview = useMemo(
     () =>
       campaignEmail({
@@ -92,10 +110,33 @@ export default function EmailsClient({
         boxIntro,
         boxLines,
         closing,
-        customDesign
+        customDesign,
+        template: tpl
       }),
-    [subject, title, body, ctaLabel, ctaUrl, includeMap, boxTitle, boxIntro, boxLines, closing, customDesign]
+    [subject, title, body, ctaLabel, ctaUrl, includeMap, boxTitle, boxIntro, boxLines, closing, customDesign, tpl]
   );
+
+  async function onSaveTemplateDefaults() {
+    setFeedback(null);
+    setBusy('tpl');
+    try {
+      // El cierre y el "Responder a" actuales se guardan como valores por defecto.
+      const r = await saveEmailTemplateDefaults({
+        ...tpl,
+        closing_default: closing,
+        reply_to_default: replyTo
+      });
+      if (r.ok) {
+        setTpl((prev) => ({ ...prev, closing_default: closing, reply_to_default: replyTo.trim().toLowerCase() }));
+        setTplSaved(true);
+      }
+      setFeedback({ ok: r.ok, text: r.message });
+    } catch {
+      setFeedback({ ok: false, text: 'No se pudieron guardar los textos. Inténtalo de nuevo.' });
+    } finally {
+      setBusy(null);
+    }
+  }
 
   function toggleTier(slug: string) {
     setSelected((prev) => {
@@ -279,6 +320,123 @@ export default function EmailsClient({
         </label>
 
         <div className="space-y-4 rounded-xl border border-linku-border bg-linku-bg-3/50 p-4">
+          <div>
+            <p className={LABEL}>Contacto</p>
+            <p className="mt-1 text-xs text-linku-text-dim">
+              Bloque del pie &quot;¿Tienes alguna duda?&quot;. Un campo vacío se omite del correo. No se
+              interpreta HTML.
+            </p>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-linku-border-2 bg-linku-bg-3 px-3.5 py-2.5 text-sm text-linku-text">
+            <input type="checkbox" checked={tpl.contact_enabled} disabled={sending}
+              onChange={(e) => setTplField('contact_enabled', e.target.checked)} />
+            Mostrar bloque de contacto
+          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label className={LABEL} htmlFor="em-contact-lead">Frase</label>
+              <input id="em-contact-lead" className={INPUT} value={tpl.contact_lead}
+                maxLength={EMAIL_TEMPLATE_MAX.contact_lead} disabled={sending || !tpl.contact_enabled}
+                placeholder="¿Tienes alguna duda? Escríbele a"
+                onChange={(e) => setTplField('contact_lead', e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <label className={LABEL} htmlFor="em-contact-name">Nombre del contacto</label>
+              <input id="em-contact-name" className={INPUT} value={tpl.contact_name}
+                maxLength={EMAIL_TEMPLATE_MAX.contact_name} disabled={sending || !tpl.contact_enabled}
+                onChange={(e) => setTplField('contact_name', e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <label className={LABEL} htmlFor="em-contact-email">Correo de contacto</label>
+              <input id="em-contact-email" type="email" className={INPUT} value={tpl.contact_email}
+                maxLength={EMAIL_TEMPLATE_MAX.contact_email} disabled={sending || !tpl.contact_enabled}
+                placeholder="nombre@dominio.com"
+                onChange={(e) => setTplField('contact_email', e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <label className={LABEL} htmlFor="em-contact-phone">Celular / WhatsApp</label>
+              <input id="em-contact-phone" type="tel" className={INPUT} value={tpl.contact_phone}
+                maxLength={EMAIL_TEMPLATE_MAX.contact_phone} disabled={sending || !tpl.contact_enabled}
+                placeholder="+57 300 000 0000"
+                onChange={(e) => setTplField('contact_phone', e.target.value)} />
+              <p className="text-xs text-linku-text-dim">Con indicativo del país; el enlace tel: usa solo los dígitos.</p>
+            </div>
+          </div>
+
+          <details className="group">
+            <summary className="cursor-pointer text-xs font-semibold uppercase tracking-[0.15em] text-linku-text-muted">
+              Textos fijos del correo (fecha, sede, mapa, nota legal)
+            </summary>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label className={LABEL} htmlFor="em-event-date">Fecha (pie)</label>
+                <input id="em-event-date" className={INPUT} value={tpl.event_date}
+                  maxLength={EMAIL_TEMPLATE_MAX.event_date} disabled={sending}
+                  onChange={(e) => setTplField('event_date', e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <label className={LABEL} htmlFor="em-event-place">Sede (pie)</label>
+                <input id="em-event-place" className={INPUT} value={tpl.event_place}
+                  maxLength={EMAIL_TEMPLATE_MAX.event_place} disabled={sending}
+                  onChange={(e) => setTplField('event_place', e.target.value)} />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <label className={LABEL} htmlFor="em-event-name">Nombre del evento</label>
+                <input id="em-event-name" className={INPUT} value={tpl.event_name}
+                  maxLength={EMAIL_TEMPLATE_MAX.event_name} disabled={sending}
+                  onChange={(e) => setTplField('event_name', e.target.value)} />
+                <p className="text-xs text-linku-text-dim">
+                  Texto alternativo de los banners y encabezado de la versión en texto plano.
+                </p>
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <label className={LABEL} htmlFor="em-map-place">Cómo llegar: lugar</label>
+                <input id="em-map-place" className={INPUT} value={tpl.map_place}
+                  maxLength={EMAIL_TEMPLATE_MAX.map_place} disabled={sending}
+                  onChange={(e) => setTplField('map_place', e.target.value)} />
+                <p className="text-xs text-linku-text-dim">
+                  La imagen del mapa es fija (Country Club). Si cambia la sede, hay que reemplazarla aparte.
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <label className={LABEL} htmlFor="em-map-google">Cómo llegar: Google Maps</label>
+                <input id="em-map-google" className={INPUT} value={tpl.map_google_url} placeholder="https://"
+                  maxLength={EMAIL_TEMPLATE_MAX.map_google_url} disabled={sending}
+                  onChange={(e) => setTplField('map_google_url', e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <label className={LABEL} htmlFor="em-map-waze">Cómo llegar: Waze</label>
+                <input id="em-map-waze" className={INPUT} value={tpl.map_waze_url} placeholder="https://"
+                  maxLength={EMAIL_TEMPLATE_MAX.map_waze_url} disabled={sending}
+                  onChange={(e) => setTplField('map_waze_url', e.target.value)} />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <label className={LABEL} htmlFor="em-legal">Nota legal (primera línea)</label>
+                <input id="em-legal" className={INPUT} value={tpl.legal_line}
+                  maxLength={EMAIL_TEMPLATE_MAX.legal_line} disabled={sending}
+                  onChange={(e) => setTplField('legal_line', e.target.value)} />
+                <p className="text-xs text-linku-text-dim">
+                  La línea con la razón social y el NIT no se puede cambiar.
+                </p>
+              </div>
+            </div>
+          </details>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" onClick={onSaveTemplateDefaults} disabled={busy !== null}
+              className="inline-flex items-center gap-2 rounded-xl border border-linku-border-2 px-4 py-2 text-sm font-semibold text-linku-text transition hover:bg-white/5 disabled:opacity-50">
+              {busy === 'tpl' ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+              Guardar como valores por defecto
+            </button>
+            <p className="text-xs text-linku-text-dim">
+              {tplSaved
+                ? 'Guarda el contacto, los textos fijos, la frase de cierre y el "Responder a" actuales para los próximos correos.'
+                : 'Todavía se usan los valores de fábrica. Guarda para que queden como valores por defecto.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-4 rounded-xl border border-linku-border bg-linku-bg-3/50 p-4">
           <p className={LABEL}>Recuadro destacado (opcional)</p>
           <div className="space-y-1.5">
             <label className={LABEL} htmlFor="em-box-title">Título del recuadro</label>
@@ -323,14 +481,20 @@ export default function EmailsClient({
           <input id="em-closing" className={INPUT} value={closing} maxLength={150}
             disabled={sending} onChange={(e) => setClosing(e.target.value)} />
           <p className="text-xs text-linku-text-dim">
-            Va al final, antes del contacto. Déjala vacía para no mostrar ninguna.
+            Va al final, antes del contacto. Déjala vacía para no mostrar ninguna. &quot;Guardar como
+            valores por defecto&quot; (sección Contacto) también guarda esta frase.
           </p>
         </div>
 
         <div className="space-y-1.5">
           <label className={LABEL} htmlFor="em-reply">Responder a</label>
           <input id="em-reply" type="email" className={INPUT} value={replyTo}
+            placeholder="Vacío = responden al remitente"
             disabled={sending} onChange={(e) => setReplyTo(e.target.value)} />
+          <p className="text-xs text-linku-text-dim">
+            Adonde llegan las respuestas. Vacío = llegan al remitente (noreply@linkusummit.com,
+            buzón que nadie lee). &quot;Guardar como valores por defecto&quot; también guarda este correo.
+          </p>
         </div>
 
         <fieldset className="space-y-2" disabled={sending}>

@@ -1,4 +1,10 @@
 import type { Locale } from '@/lib/i18n/config';
+import {
+  EMAIL_TEMPLATE_DEFAULTS,
+  normalizeTemplateSettings,
+  phoneDigits,
+  type EmailTemplateSettings
+} from '@/lib/email/template-settings';
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://www.linkusummit.com';
 
@@ -190,20 +196,12 @@ export function personalize(text: string, firstName: string, email = ''): string
   return out.replace(/\{\{\s*correo\s*\}\}/gi, () => email);
 }
 
-/** Contacto fijo del correo de campañas (cambiar solo aquí). */
-export const CAMPAIGN_CONTACT = {
-  name: 'Miguel Salazar',
-  email: 'miguel.salazar@linku-ventures.co',
-  whatsappLabel: '+57 300 406 4006',
-  whatsappUrl: 'https://wa.me/573004064006'
-};
-
-/** Enlaces de la sección "Cómo llegar" (cambiar solo aquí). */
+/**
+ * Contacto, fecha/sede, lugar del mapa, nota legal y nombre del evento ya no
+ * están fijos aquí: se editan en Admin → Correos (ver lib/email/template-settings.ts)
+ * y cada campaña guarda su copia. Solo la imagen del mapa sigue fija.
+ */
 export const CAMPAIGN_MAP = {
-  place: 'Country Club Ejecutivos · Avenida Las Palmas, Medellín',
-  googleMapsUrl: 'https://maps.app.goo.gl/z2xN5hLDkDJvk2q78',
-  wazeUrl:
-    'https://ul.waze.com/ul?venue_id=186384446.1864106606.378239&overview=yes&utm_campaign=default&utm_source=waze_website&utm_medium=lm_share_location',
   /** Imagen en public/email/ (mapa de OpenStreetMap; la atribución va dentro de la imagen). */
   imageFile: 'mapa-country.png'
 };
@@ -227,8 +225,8 @@ export const CAMPAIGN_SOCIAL = [
 /** Las imágenes del correo deben ser URL absolutas (Gmail/Outlook no aceptan relativas ni base64). */
 export const EMAIL_IMAGE_BASE = 'https://www.linkusummit.com/email';
 
-/** Cierre por defecto de las campañas (null en campañas viejas = este). */
-export const DEFAULT_CLOSING = 'Nos vemos en Medellín.';
+/** Cierre por defecto de las campañas (null en campañas viejas = el de la plantilla). */
+export const DEFAULT_CLOSING = EMAIL_TEMPLATE_DEFAULTS.closing_default;
 
 /** Escapa y aplica **negrita** (solo pares completos de **). */
 function inlineHtml(s: string): string {
@@ -413,8 +411,14 @@ export function campaignEmail(input: {
   imageBase?: string;
   /** "Diseño propio": sin plantilla LinkU (banners, frase, título, contacto, pie); solo cuerpo + nota legal. */
   customDesign?: boolean;
+  /**
+   * Textos editables de la plantilla (contacto, fecha/sede, mapa, nota legal,
+   * evento). null/undefined = valores fijos de antes (campañas viejas).
+   */
+  template?: Partial<EmailTemplateSettings> | null;
 }): { subject: string; html: string; text: string } {
   const img = input.imageBase ?? EMAIL_IMAGE_BASE;
+  const T = normalizeTemplateSettings(input.template ?? {});
   const em = input.email ?? '';
   const pz = (t: string) => personalize(t, input.firstName, em);
   // El asunto es un encabezado: sin saltos de línea.
@@ -456,7 +460,7 @@ export function campaignEmail(input: {
   const bodyHtml = rendered.html.replace(/\{\{IMG\}\}/g, img);
   const closing =
     input.closing === null || input.closing === undefined
-      ? DEFAULT_CLOSING
+      ? T.closing_default
       : pz(input.closing).replace(/\s+/g, ' ').trim();
 
   const preheader = escapeHtml(rendered.preview.replace(/\s+/g, ' ').slice(0, 110));
@@ -471,18 +475,34 @@ export function campaignEmail(input: {
     : '';
 
   // Cómo llegar: mapa enlazado a Google Maps + botones Google Maps / Waze.
-  const M = CAMPAIGN_MAP;
+  // Lugar y enlaces editables; cada parte vacía se omite (la imagen es fija).
+  const mapAlt = T.map_place ? `Mapa: ${T.map_place}` : 'Mapa del lugar del evento';
+  const mapImg = `<img src="${img}/${CAMPAIGN_MAP.imageFile}" width="508" alt="${escapeHtml(mapAlt)}" style="display:block;width:100%;height:auto;border-radius:10px;border:1px solid #e4e4ea;" />`;
+  const mapButtons = [
+    T.map_google_url
+      ? `<td bgcolor="#ff5a5f" style="background-color:#ff5a5f;border-radius:8px;"><a href="${escapeHtml(T.map_google_url)}" target="_blank" style="display:inline-block;padding:12px 22px;font-family:${FONT};font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;">Abrir en Google Maps</a></td>`
+      : '',
+    T.map_waze_url
+      ? `<td style="border-radius:8px;border:1px solid #ff5a5f;"><a href="${escapeHtml(T.map_waze_url)}" target="_blank" style="display:inline-block;padding:11px 22px;font-family:${FONT};font-size:15px;font-weight:600;color:#ff5a5f;text-decoration:none;">Ir con Waze</a></td>`
+      : ''
+  ].filter(Boolean);
   const mapHtml = input.includeMap
-    ? `<p style="margin:34px 0 6px 0;font-size:13px;letter-spacing:2px;font-weight:700;color:#ff5a5f;text-align:center;font-family:${FONT};">CÓMO LLEGAR</p>
-      <p class="txt" style="margin:0 0 14px 0;font-size:15px;line-height:1.6;color:#3a3d4d;text-align:center;font-family:${FONT};">${escapeHtml(M.place)}</p>
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="line-height:0;font-size:0;">
-       <a href="${escapeHtml(M.googleMapsUrl)}" target="_blank"><img src="${img}/${M.imageFile}" width="508" alt="Mapa: Country Club Ejecutivos, Avenida Las Palmas, Medellín" style="display:block;width:100%;height:auto;border-radius:10px;border:1px solid #e4e4ea;" /></a>
-      </td></tr></table>
-      <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:16px auto 0 auto;"><tr>
-       <td bgcolor="#ff5a5f" style="background-color:#ff5a5f;border-radius:8px;"><a href="${escapeHtml(M.googleMapsUrl)}" target="_blank" style="display:inline-block;padding:12px 22px;font-family:${FONT};font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;">Abrir en Google Maps</a></td>
-       <td width="10" style="font-size:0;line-height:0;">&nbsp;</td>
-       <td style="border-radius:8px;border:1px solid #ff5a5f;"><a href="${escapeHtml(M.wazeUrl)}" target="_blank" style="display:inline-block;padding:11px 22px;font-family:${FONT};font-size:15px;font-weight:600;color:#ff5a5f;text-decoration:none;">Ir con Waze</a></td>
+    ? [
+        `<p style="margin:34px 0 6px 0;font-size:13px;letter-spacing:2px;font-weight:700;color:#ff5a5f;text-align:center;font-family:${FONT};">CÓMO LLEGAR</p>`,
+        T.map_place
+          ? `<p class="txt" style="margin:0 0 14px 0;font-size:15px;line-height:1.6;color:#3a3d4d;text-align:center;font-family:${FONT};">${escapeHtml(T.map_place)}</p>`
+          : '',
+        `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="line-height:0;font-size:0;">
+       ${T.map_google_url ? `<a href="${escapeHtml(T.map_google_url)}" target="_blank">${mapImg}</a>` : mapImg}
+      </td></tr></table>`,
+        mapButtons.length > 0
+          ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:16px auto 0 auto;"><tr>
+       ${mapButtons.join('\n       <td width="10" style="font-size:0;line-height:0;">&nbsp;</td>\n       ')}
       </tr></table>`
+          : ''
+      ]
+        .filter(Boolean)
+        .join('\n      ')
     : '';
 
   // Recuadro destacado: título coral, texto y caja con líneas.
@@ -520,9 +540,58 @@ export function campaignEmail(input: {
         .join('\n      ')
     : '';
 
-  const c = CAMPAIGN_CONTACT;
-  const LEGAL_TEXT =
-    'Recibes este correo porque te registraste a LinkU Capital Summit 2026.\nLinkU Ventures S.A.S. · NIT 901387738-6 · Medellín, Colombia';
+  // Nota legal: primera línea editable (vacía = se omite), la del NIT es fija.
+  const LEGAL_NIT = 'LinkU Ventures S.A.S. · NIT 901387738-6 · Medellín, Colombia';
+  const LEGAL_TEXT = [T.legal_line, LEGAL_NIT].filter(Boolean).join('\n');
+  const legalHtml = [T.legal_line ? escapeHtml(T.legal_line) : '', LEGAL_NIT]
+    .filter(Boolean)
+    .join('<br />\n       ');
+
+  // Bloque de contacto del pie: cada línea se omite si su campo está vacío.
+  const contactLines: string[] = [];
+  const contactText: string[] = [];
+  if (T.contact_enabled) {
+    if (T.contact_name) {
+      const lead = [T.contact_lead, T.contact_name].filter(Boolean).join(' ');
+      contactLines.push(`${escapeHtml(lead)}:`);
+      contactText.push(`${lead}:`);
+    } else if (T.contact_lead) {
+      contactLines.push(escapeHtml(T.contact_lead));
+      contactText.push(T.contact_lead);
+    }
+    if (T.contact_email) {
+      contactLines.push(
+        `<a href="mailto:${escapeHtml(T.contact_email)}" style="color:#ff5a5f;text-decoration:none;font-weight:600;">${escapeHtml(T.contact_email)}</a>`
+      );
+      contactText.push(T.contact_email);
+    }
+    if (T.contact_phone) {
+      const tel = phoneDigits(T.contact_phone);
+      contactLines.push(
+        tel.replace(/\D/g, '').length > 0
+          ? `<a href="tel:${escapeHtml(tel)}" style="color:#ff5a5f;text-decoration:none;font-weight:600;">${escapeHtml(T.contact_phone)}</a>`
+          : escapeHtml(T.contact_phone)
+      );
+      contactText.push(T.contact_phone);
+    }
+  }
+  const contactHtml =
+    contactLines.length > 0
+      ? `<p class="pie" style="margin:0 0 34px 0;font-size:14px;line-height:1.75;color:#6b6e7d;text-align:center;">
+        ${contactLines.join('<br />\n        ')}
+      </p>`
+      : '<div style="height:34px;line-height:34px;font-size:0;">&nbsp;</div>';
+
+  // Franja oscura del pie: fecha y sede (cada parte vacía se omite).
+  const footerParts = [T.event_date, T.event_place].filter(Boolean);
+  const footerHtml =
+    footerParts.length > 0
+      ? `<p class="pie" style="margin:0 0 10px 0;font-size:14px;line-height:1.7;color:#d9d9e2;">
+         ${footerParts.map(escapeHtml).join('&nbsp; ·&nbsp; ')}
+       </p>`
+      : '';
+  const footerText = footerParts.join(' · ');
+  const eventAlt = escapeHtml(T.event_name || 'LinkU');
 
   // Modo "diseño propio": HTML mínimo, solo el cuerpo y la nota legal.
   if (input.customDesign) {
@@ -569,8 +638,7 @@ ${bodyHtml}
    <table role="presentation" class="contenedor" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:600px;">
     <tr>
      <td class="px" style="padding:18px 26px 24px 26px;font-family:${FONT};font-size:11px;line-height:1.7;color:#9a9aa5;text-align:center;">
-       Recibes este correo porque te registraste a LinkU Capital Summit 2026.<br />
-       LinkU Ventures S.A.S. · NIT 901387738-6 · Medellín, Colombia
+       ${legalHtml}
      </td>
     </tr>
    </table>
@@ -623,7 +691,7 @@ ${bodyHtml}
 
     <tr>
      <td style="line-height:0;font-size:0;background-color:#050814;">
-      <img src="${img}/banner-superior.jpg" width="600" alt="LinkU Capital Summit 2026"
+      <img src="${img}/banner-superior.jpg" width="600" alt="${eventAlt}"
            style="display:block;width:100%;max-width:600px;height:auto;" />
      </td>
     </tr>
@@ -657,18 +725,14 @@ ${bodyHtml}
         ${escapeHtml(closing)}
       </p>` : '<div style="height:18px;line-height:18px;font-size:0;">&nbsp;</div>'}
 
-      <p class="pie" style="margin:0 0 34px 0;font-size:14px;line-height:1.75;color:#6b6e7d;text-align:center;">
-        ¿Tienes alguna duda? Escríbele a ${escapeHtml(c.name)}:<br />
-        <a href="mailto:${escapeHtml(c.email)}" style="color:#ff5a5f;text-decoration:none;font-weight:600;">${escapeHtml(c.email)}</a><br />
-        <a href="${escapeHtml(c.whatsappUrl)}" style="color:#ff5a5f;text-decoration:none;font-weight:600;">${escapeHtml(c.whatsappLabel)}</a>
-      </p>
+      ${contactHtml}
 
      </td>
     </tr>
 
     <tr>
      <td style="line-height:0;font-size:0;background-color:#050814;">
-      <img src="${img}/banner-inferior.jpg" width="600" alt="LinkU Capital Summit 2026"
+      <img src="${img}/banner-inferior.jpg" width="600" alt="${eventAlt}"
            style="display:block;width:100%;max-width:600px;height:auto;" />
      </td>
     </tr>
@@ -676,9 +740,7 @@ ${bodyHtml}
     <tr>
      <td bgcolor="#050814" class="px" align="center"
          style="background-color:#050814;padding:0 40px 34px 40px;font-family:${FONT};">
-       <p class="pie" style="margin:0 0 10px 0;font-size:14px;line-height:1.7;color:#d9d9e2;">
-         5 y 6 de octubre de 2026&nbsp; ·&nbsp; Country Club Ejecutivos, Medellín
-       </p>
+       ${footerHtml}
        <p style="margin:0 0 18px 0;font-size:14px;line-height:1.6;">
          <a href="https://linkusummit.com" style="color:#ff5a5f;text-decoration:none;font-weight:600;letter-spacing:1px;">LINKUSUMMIT.COM</a>
        </p>
@@ -693,8 +755,7 @@ ${bodyHtml}
    <table role="presentation" class="contenedor" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:600px;">
     <tr>
      <td class="px" style="padding:18px 26px 8px 26px;font-family:${FONT};font-size:11px;line-height:1.7;color:#9a9aa5;text-align:center;">
-       Recibes este correo porque te registraste a LinkU Capital Summit 2026.<br />
-       LinkU Ventures S.A.S. · NIT 901387738-6 · Medellín, Colombia
+       ${legalHtml}
      </td>
     </tr>
    </table>
@@ -706,14 +767,22 @@ ${bodyHtml}
 </html>`;
 
   const text = [
-    'LINKU CAPITAL SUMMIT 2026',
+    (T.event_name || 'LinkU').toUpperCase(),
     'Un espacio para entender cómo se mueve el capital en Latinoamérica.',
     '',
     title,
     '',
     rendered.text,
     input.includeMap
-      ? `\nCÓMO LLEGAR\n${M.place}\nGoogle Maps: ${M.googleMapsUrl}\nWaze: ${M.wazeUrl}`
+      ? [
+          '',
+          'CÓMO LLEGAR',
+          T.map_place,
+          T.map_google_url ? `Google Maps: ${T.map_google_url}` : '',
+          T.map_waze_url ? `Waze: ${T.map_waze_url}` : ''
+        ]
+          .filter((x, i) => i === 0 || x)
+          .join('\n')
       : '',
     hasBox
       ? [
@@ -729,11 +798,9 @@ ${bodyHtml}
     '',
     closing,
     '',
-    `¿Tienes alguna duda? Escríbele a ${c.name}:`,
-    c.email,
-    `${c.whatsappLabel} (${c.whatsappUrl})`,
+    ...contactText,
     '',
-    '5 y 6 de octubre de 2026 · Country Club Ejecutivos, Medellín',
+    footerText,
     'LINKUSUMMIT.COM (https://linkusummit.com) · BY LINKU VENTURES',
     '',
     LEGAL_TEXT
