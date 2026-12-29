@@ -1,6 +1,6 @@
 import { Mail, AlertTriangle } from 'lucide-react';
 import { createClient } from '@/lib/supabase/server';
-import { loadAudience } from '@/lib/email/campaigns';
+import { loadAudience, loadExclusions } from '@/lib/email/campaigns';
 import { getEmailTemplateSettingsAsAdmin } from '@/lib/settings';
 import EmailsClient, { type TierOption } from './EmailsClient';
 import CampaignHistory, { type CampaignRow } from './CampaignHistory';
@@ -82,6 +82,11 @@ export default async function AdminEmailsPage() {
   const aud = await loadAudience(supabase);
   const entries = aud.ok ? aud.entries : [];
 
+  // Lista permanente "no enviar" (migración 0030).
+  const excl = await loadExclusions(supabase);
+  const exclusions = excl.ok ? excl.entries : [];
+  const missing0030 = excl.ok && excl.missingTable;
+
   // Categorías: las del catálogo (incluidas las internas) + cualquier slug
   // que aparezca en órdenes pagadas aunque la categoría ya no exista.
   const { data: tiers } = await supabase
@@ -122,10 +127,26 @@ export default async function AdminEmailsPage() {
           </span>
         </p>
       )}
+      {missing0030 && (
+        <p className="mt-6 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+          <span>
+            La lista permanente &quot;no enviar&quot; todavía no está activada en la base de datos:
+            falta aplicar la migración 0030_correos_exclusiones.sql (se aplica sola al publicar).
+            Mientras tanto solo puedes quitar personas de un envío puntual.
+          </span>
+        </p>
+      )}
       {!aud.ok && (
         <p className="mt-6 flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
           No se pudo calcular la audiencia: {aud.error}
+        </p>
+      )}
+      {!excl.ok && (
+        <p className="mt-6 flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+          No se pudo leer la lista &quot;no enviar&quot;: {excl.error}. No se podrán crear campañas hasta resolverlo.
         </p>
       )}
       <div className="mt-8">
@@ -134,6 +155,8 @@ export default async function AdminEmailsPage() {
           tiers={Array.from(options.values())}
           templateDefaults={templateSettings.value}
           templateSaved={templateSettings.saved}
+          exclusions={exclusions}
+          exclusionsAvailable={excl.ok && !excl.missingTable}
         />
       </div>
       <CampaignHistory campaigns={(campaigns ?? []) as CampaignRow[]} />

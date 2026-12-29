@@ -6,10 +6,14 @@ import { sendEmailBatch } from '@/lib/email/send';
 import { campaignEmail } from '@/lib/email/templates';
 import {
   BATCH_SIZE,
+  EMAIL_RE,
   STALE_MINUTES,
+  applyExclusions,
   filterAudience,
   firstNameOf,
+  isMissingTableError,
   loadAudience,
+  loadExclusions,
   validateCampaignInput,
   type CampaignInput
 } from '@/lib/email/campaigns';
@@ -142,6 +146,49 @@ export async function saveEmailTemplateDefaults(input: unknown): Promise<SimpleR
   };
 }
 
+// ---------------------------------------------------------------------
+// Lista permanente "no enviar" (migración 0030)
+// ---------------------------------------------------------------------
+
+const MIGRATION_0030_MSG =
+  'La lista "no enviar" todavía no está activada en la base de datos: falta aplicar la migración 0030_correos_exclusiones.sql (se aplica sola al publicar).';
+
+/** Agrega un correo a la lista permanente. El nombre es solo para mostrar. */
+export async function addEmailExclusion(email: string, name: string): Promise<SimpleResult> {
+  const admin = await assertAdmin();
+  const e = String(email ?? '').trim().toLowerCase();
+  if (!e || e.length > 254 || !EMAIL_RE.test(e)) {
+    return { ok: false, message: 'El correo a excluir no es válido.' };
+  }
+  const n = String(name ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 120);
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from('email_exclusions')
+    .upsert(
+      { email: e, name: n || null, created_by_email: admin.email },
+      { onConflict: 'email', ignoreDuplicates: true }
+    );
+  if (error) {
+    if (isMissingTableError(error)) return { ok: false, message: MIGRATION_0030_MSG };
+    return { ok: false, message: `No se pudo excluir a ${e}: ${error.message}` };
+  }
+  return { ok: true, message: `${e} ya no recibirá envíos masivos.` };
+}
+
+/** Quita un correo de la lista permanente (vuelve a recibir envíos). */
+export async function removeEmailExclusion(email: string): Promise<SimpleResult> {
+  await assertAdmin();
+  const e = String(email ?? '').trim().toLowerCase();
+  if (!e || !EMAIL_RE.test(e)) return { ok: false, message: 'Correo inválido.' };
+  const supabase = await createClient();
+  const { error } = await supabase.from('email_exclusions').delete().eq('email', e);
+  if (error) {
+    if (isMissingTableError(error)) return { ok: false, message: MIGRATION_0030_MSG };
+    return { ok: false, message: `No se pudo quitar a ${e} de la lista: ${error.message}` };
+  }
+  return { ok: true, message: `${e} vuelve a recibir envíos masivos.` };
+}
+
 export type MultiTestResult =
   | { ok: true; results: { email: string; name: string; ok: boolean; detail: string }[] }
   | { ok: false; message: string };
@@ -242,9 +289,29 @@ export async function createCampaign(input: CampaignInput): Promise<CreateResult
   const supabase = await createClient();
   const aud = await loadAudience(supabase);
   if (!aud.ok) return { ok: false, message: `No se pudo calcular la audiencia: ${aud.error}` };
-  const recipients = filterAudience(aud.entries, v.value.tiers);
-  if (recipients.length === 0) {
+  const byTier = filterAudience(aud.entries, v.value.tiers);
+  if (byTier.length === 0) {
     return { ok: false, message: 'No hay destinatarios con esas categorías.' };
+  }
+
+  // Exclusiones (migración 0030): lista permanente "no enviar" leída aquí en
+  // el servidor (no se confía en la del navegador) + las personas quitadas
+  // solo de este envío. Si la lista permanente no se puede leer, NO se envía:
+  // llegaría a gente que pidió no recibir nada.
+  const excl = await loadExclusions(supabase);
+  if (!excl.ok) {
+    return { ok: false, message: `No se pudo leer la lista "no enviar": ${excl.error}. No se envió nada.` };
+  }
+  const permanent = excl.entries.map((e) => e.email);
+  const afterPermanent = applyExclusions(byTier, permanent);
+  const recipients = applyExclusions(afterPermanent, v.value.excludeEmails);
+  const excludedPermanentCount = byTier.length - afterPermanent.length;
+  const excludedOnceCount = afterPermanent.length - recipients.length;
+  if (recipients.length === 0) {
+    return {
+      ok: false,
+      message: 'No queda ningún destinatario: todos están excluidos (lista "no enviar" o quitados de este envío).'
+    };
   }
 
   const { data: campaign, error: cErr } = await supabase
@@ -269,7 +336,13 @@ export async function createCampaign(input: CampaignInput): Promise<CreateResult
       // Copia de los textos de la plantilla (migración 0029): el envío, el
       // reenvío y "Continuar" usan exactamente lo que se vio en la vista previa.
       template: v.value.template,
-      audience: { tiers: v.value.tiers },
+      audience: {
+        tiers: v.value.tiers,
+        // Registro de quién quedó fuera y por qué (solo informativo).
+        excluded_once: v.value.excludeEmails,
+        excluded_once_count: excludedOnceCount,
+        excluded_permanent_count: excludedPermanentCount
+      },
       status: 'draft',
       total_recipients: 0,
       created_by: admin.id,
