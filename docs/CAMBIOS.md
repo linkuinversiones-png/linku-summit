@@ -14,6 +14,16 @@ Formato de cada entrada:
 
 ---
 
+## 2026-12-29 — Deploy: OpenNext exige una bandera para compilar Next 15
+
+**Quién:** Miguel Salazar (con Claude) · **Tipo:** infraestructura
+**Qué cambió:** el workflow de publicación volvió a funcionar. El run #25 falló en "Compilar" con `Next.js version 15.5.19 is not supported by the Next.js team`: OpenNext bloquea versiones de Next con más de dos años desde su lanzamiento (Next 15 salió el 2024-10-21) y pide la bandera `--dangerouslyUseUnsupportedNextVersion` para seguir. Se agregó la bandera al paso "Compilar" de `deploy.yml` y a los scripts `preview`, `deploy` y `upload` de `package.json`. Las versiones instaladas son las mismas del último deploy exitoso (2026-10-07); solo cambió la fecha.
+**Archivos:** `.github/workflows/deploy.yml`, `package.json`, `docs/CAMBIOS.md`.
+**Cómo verificar:** Actions → "Publicar en Cloudflare": el paso "Compilar" pasa y el sitio responde con el BUILD_ID nuevo.
+**Notas / pendientes:** Next 15 ya no recibe parches de seguridad del equipo de Next. Planear la migración a Next 16 y quitar la bandera al hacerla. Ese mismo día también venció el token de Supabase de GitHub (run #24, `Invalid access token`): se renovó el secret a mano y la migración 0029 se aplicó desde una máquina de desarrollo con `node scripts/run-migrations.mjs`.
+
+---
+
 ## 2026-12-29 — Correos: contacto del pie y textos fijos editables desde el admin
 
 **Quién:** Miguel Salazar (con Claude) · **Tipo:** funcionalidad
